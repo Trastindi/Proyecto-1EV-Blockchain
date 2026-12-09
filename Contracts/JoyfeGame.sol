@@ -96,6 +96,12 @@ contract JoyfeGame is Ownable, ReentrancyGuard {
     /// @notice Se lanza si falla el envío de ETH al owner.
     error RetiradaFallida();
 
+    /// @notice Se emite al recompensar a un jugador con JOY.
+    /// @param jugador Jugador recompensado.
+    /// @param cantidad JOY entregados.
+    /// @param motivo Motivo de la recompensa.
+    event JugadorRecompensado(address indexed jugador, uint256 cantidad, string motivo);
+
     /// @notice Se emite al registrarse un jugador.
     /// @param jugador Dirección del jugador.
     /// @param nick Alias elegido.
@@ -190,6 +196,20 @@ contract JoyfeGame is Ownable, ReentrancyGuard {
     /// @notice [F-5] Cambia el ETH enviado por JOY al tipo de cambio fijo.
     function comprarJoy() external payable nonReentrant onlyRegisteredPlayer {
         _swap(msg.sender, msg.value);
+    }
+
+    /// @notice [F-10] El owner recompensa con JOY a un jugador registrado.
+    /// @param jugador Jugador a recompensar.
+    /// @param cantidad JOY a entregar (18 decimales).
+    /// @param motivo Motivo (p. ej. "ganador del torneo").
+    function recompensarJugador(address jugador, uint256 cantidad, string calldata motivo)
+        external
+        onlyOwner
+    {
+        if (!_jugadores[jugador].registrado) revert JugadorNoRegistrado(jugador);
+        if (whitelist.isBanned(jugador)) revert JugadorBaneado(jugador);
+        token.mint(jugador, cantidad);
+        emit JugadorRecompensado(jugador, cantidad, motivo);
     }
 
     /// @notice [F-6] Crea un ítem en el catálogo (queda activo).
