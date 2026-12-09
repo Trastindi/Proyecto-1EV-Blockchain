@@ -47,6 +47,9 @@ contract JoyfeGame is Ownable, ReentrancyGuard {
     /// @notice Contrato de la whitelist.
     IJoyfeWhitelist public immutable whitelist;
 
+    /// @notice Saldo (wei) a partir del cual el ETH pasa al owner.
+    uint256 public immutable umbralRetirada;
+
     /// @dev Jugadores registrados por dirección.
     mapping(address => Jugador) private _jugadores;
 
@@ -90,10 +93,18 @@ contract JoyfeGame is Ownable, ReentrancyGuard {
     /// @param id Id del ítem.
     error SinStock(uint256 id);
 
+    /// @notice Se lanza si falla el envío de ETH al owner.
+    error RetiradaFallida();
+
     /// @notice Se emite al registrarse un jugador.
     /// @param jugador Dirección del jugador.
     /// @param nick Alias elegido.
     event JugadorRegistrado(address indexed jugador, string nick);
+
+    /// @notice Se emite cuando el ETH acumulado se envía al owner.
+    /// @param owner_ Receptor del ETH.
+    /// @param cantidad ETH enviado (wei).
+    event FondosRetirados(address indexed owner_, uint256 cantidad);
 
     /// @notice Se emite al cambiar ETH por JOY.
     /// @param jugador Dirección del jugador.
@@ -131,9 +142,18 @@ contract JoyfeGame is Ownable, ReentrancyGuard {
     /// @notice Despliega JoyfeGame; el desplegador es el owner.
     /// @param token_ Dirección de JoyfeToken.
     /// @param whitelist_ Dirección de JoyfeWhitelist.
-    constructor(address token_, address whitelist_) Ownable(msg.sender) {
+    /// @param umbral_ Umbral de retirada en wei (p. ej. 0.01 ether en testnet).
+    constructor(address token_, address whitelist_, uint256 umbral_) Ownable(msg.sender) {
         token = IJoyfeToken(token_);
         whitelist = IJoyfeWhitelist(whitelist_);
+        umbralRetirada = umbral_;
+    }
+
+    /// @notice [F-9] Enviar ETH directamente al contrato equivale a un swap.
+    /// @dev receive() se ejecuta en el momento exacto en que llega el ETH,
+    /// así el contrato puede comprobar el umbral sin scripts ni oráculos.
+    receive() external payable nonReentrant onlyRegisteredPlayer {
+        _swap(msg.sender, msg.value);
     }
 
     /// @notice [F-3] Da de alta a una dirección en la whitelist.
@@ -247,5 +267,16 @@ contract JoyfeGame is Ownable, ReentrancyGuard {
         uint256 joy = eth * TASA_CAMBIO;
         token.mint(jugador, joy);
         emit JoyComprado(jugador, eth, joy);
+        _retirarSiUmbral();
+    }
+
+    /// @dev [F-9] Si el saldo alcanza el umbral, envía todo el ETH al owner.
+    function _retirarSiUmbral() private {
+        uint256 saldo = address(this).balance;
+        if (saldo >= umbralRetirada) {
+            (bool ok, ) = payable(owner()).call{value: saldo}("");
+            if (!ok) revert RetiradaFallida();
+            emit FondosRetirados(owner(), saldo);
+        }
     }
 }
