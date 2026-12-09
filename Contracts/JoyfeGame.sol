@@ -7,6 +7,7 @@ import {ReentrancyGuard} from "@openzeppelin/contracts/utils/ReentrancyGuard.sol
 /// @notice Funciones de JoyfeToken que usa JoyfeGame.
 interface IJoyfeToken {
     function mint(address to, uint256 cantidad) external;
+    function transferFrom(address from, address to, uint256 cantidad) external returns (bool);
 }
 
 /// @notice Funciones de JoyfeWhitelist que usa JoyfeGame.
@@ -29,6 +30,14 @@ contract JoyfeGame is Ownable, ReentrancyGuard {
         bool registrado;
     }
 
+    /// @notice Objeto del catálogo de la tienda.
+    struct Item {
+        string nombre;
+        uint256 precio;
+        uint256 stock;
+        bool activo;
+    }
+
     /// @notice Tipo de cambio fijo: 1 ETH = 1000 JOY.
     uint256 public constant TASA_CAMBIO = 1000;
 
@@ -40,6 +49,12 @@ contract JoyfeGame is Ownable, ReentrancyGuard {
 
     /// @dev Jugadores registrados por dirección.
     mapping(address => Jugador) private _jugadores;
+
+    /// @dev Catálogo; el id de un ítem es su posición en el array.
+    Item[] private _items;
+
+    /// @dev Ids de los ítems que posee cada jugador (con repeticiones).
+    mapping(address => uint256[]) private _inventarios;
 
     /// @notice Se lanza si el jugador está baneado.
     /// @param jugador Dirección baneada.
@@ -63,6 +78,18 @@ contract JoyfeGame is Ownable, ReentrancyGuard {
     /// @notice Se lanza si se envía 0 ETH al swap.
     error SinEth();
 
+    /// @notice Se lanza si el ítem no existe.
+    /// @param id Id consultado.
+    error ItemInexistente(uint256 id);
+
+    /// @notice Se lanza si el ítem está desactivado.
+    /// @param id Id del ítem.
+    error ItemInactivo(uint256 id);
+
+    /// @notice Se lanza si no queda stock del ítem.
+    /// @param id Id del ítem.
+    error SinStock(uint256 id);
+
     /// @notice Se emite al registrarse un jugador.
     /// @param jugador Dirección del jugador.
     /// @param nick Alias elegido.
@@ -73,6 +100,24 @@ contract JoyfeGame is Ownable, ReentrancyGuard {
     /// @param eth ETH enviado (wei).
     /// @param joy JOY recibido.
     event JoyComprado(address indexed jugador, uint256 eth, uint256 joy);
+
+    /// @notice Se emite al crear un ítem.
+    /// @param id Id del ítem.
+    /// @param nombre Nombre del ítem.
+    /// @param precio Precio en JOY.
+    /// @param stock Unidades disponibles.
+    event ItemCreado(uint256 indexed id, string nombre, uint256 precio, uint256 stock);
+
+    /// @notice Se emite al activar o desactivar un ítem.
+    /// @param id Id del ítem.
+    /// @param activo Nuevo estado.
+    event ItemActivado(uint256 indexed id, bool activo);
+
+    /// @notice Se emite al comprar un ítem.
+    /// @param jugador Comprador.
+    /// @param id Id del ítem.
+    /// @param precio JOY pagados.
+    event ItemComprado(address indexed jugador, uint256 indexed id, uint256 precio);
 
     /// @dev Solo jugadores registrados y no baneados.
     modifier onlyRegisteredPlayer() {
@@ -125,6 +170,75 @@ contract JoyfeGame is Ownable, ReentrancyGuard {
     /// @notice [F-5] Cambia el ETH enviado por JOY al tipo de cambio fijo.
     function comprarJoy() external payable nonReentrant onlyRegisteredPlayer {
         _swap(msg.sender, msg.value);
+    }
+
+    /// @notice [F-6] Crea un ítem en el catálogo (queda activo).
+    /// @param nombre Nombre del ítem.
+    /// @param precio Precio en JOY (18 decimales).
+    /// @param stock Unidades disponibles.
+    /// @return id Id del ítem creado.
+    function crearItem(string calldata nombre, uint256 precio, uint256 stock)
+        external
+        onlyOwner
+        returns (uint256 id)
+    {
+        id = _items.length;
+        _items.push(Item(nombre, precio, stock, true));
+        emit ItemCreado(id, nombre, precio, stock);
+    }
+
+    /// @notice [F-6] Activa o desactiva un ítem.
+    /// @param id Id del ítem.
+    /// @param activo true para activarlo, false para desactivarlo.
+    function setItemActivo(uint256 id, bool activo) external onlyOwner {
+        if (id >= _items.length) revert ItemInexistente(id);
+        _items[id].activo = activo;
+        emit ItemActivado(id, activo);
+    }
+
+    /// @notice [F-7] Compra un ítem pagando en JOY (requiere approve previo).
+    /// @param id Id del ítem.
+    function comprarItem(uint256 id) external nonReentrant onlyRegisteredPlayer {
+        if (id >= _items.length) revert ItemInexistente(id);
+        Item storage item = _items[id];
+        if (!item.activo) revert ItemInactivo(id);
+        if (item.stock == 0) revert SinStock(id);
+
+        item.stock -= 1;
+        _jugadores[msg.sender].itemsComprados += 1;
+        _inventarios[msg.sender].push(id);
+
+        // Mueve JOY del jugador al owner usando el allowance dado a este contrato.
+        token.transferFrom(msg.sender, owner(), item.precio);
+        emit ItemComprado(msg.sender, id, item.precio);
+    }
+
+    /// @notice [F-8] Devuelve el perfil de un jugador.
+    /// @param cuenta Dirección del jugador.
+    /// @return Datos del jugador.
+    function obtenerPerfil(address cuenta) external view returns (Jugador memory) {
+        return _jugadores[cuenta];
+    }
+
+    /// @notice [F-8] Devuelve los ids de los ítems de un jugador.
+    /// @param cuenta Dirección del jugador.
+    /// @return Ids de ítems (con repeticiones si compró varias unidades).
+    function obtenerInventario(address cuenta) external view returns (uint256[] memory) {
+        return _inventarios[cuenta];
+    }
+
+    /// @notice Devuelve un ítem del catálogo.
+    /// @param id Id del ítem.
+    /// @return Datos del ítem.
+    function obtenerItem(uint256 id) external view returns (Item memory) {
+        if (id >= _items.length) revert ItemInexistente(id);
+        return _items[id];
+    }
+
+    /// @notice Número de ítems creados en el catálogo.
+    /// @return Cantidad de ítems.
+    function totalItems() external view returns (uint256) {
+        return _items.length;
     }
 
     /// @dev Mintea JOY al jugador según el ETH recibido.
