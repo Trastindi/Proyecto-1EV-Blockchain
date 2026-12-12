@@ -1,5 +1,87 @@
 # Funcionamiento del proyecto
 
+El proyecto implementa un juego en Solidity formado por tres contratos:
+
+| Contrato | Responsabilidad |
+|---|---|
+| `JoyfeToken` | ERC-20 llamado JOY, usado como moneda del juego. |
+| `JoyfeWhitelist` | Guarda qué direcciones están permitidas, baneadas o sin registrar. |
+| `JoyfeGame` | Gestiona jugadores, intercambio ETH-JOY, recompensas, catálogo e inventarios. |
+
+Todos usan Solidity `^0.8.20` y heredan `Ownable` de OpenZeppelin. La cuenta que despliega cada contrato se convierte en su propietario inicial.
+
+## JoyfeToken
+
+`JoyfeToken` hereda de `ERC20` y `Ownable`. Define un token ERC-20 con:
+
+- Nombre: `Joyfe Token`
+- Símbolo: `JOY`
+- Decimales: 18, heredados de ERC-20
+- Minter autorizado: una única dirección almacenada en `minter`
+
+### Estado y constructor
+
+El constructor crea el token y asigna al desplegador como `owner`:
+
+```solidity
+constructor() ERC20("Joyfe Token", "JOY") Ownable(msg.sender) {}
+```
+
+Inicialmente `minter` vale `address(0)`. El owner debe ejecutar `setMinter(gameAddress)` para autorizar al contrato `JoyfeGame`.
+
+### Funciones
+
+- `setMinter(address nuevoMinter)`: solo el owner puede cambiar el minter. Rechaza la dirección cero.
+- `mint(address to, uint256 cantidad)`: solo el minter puede crear JOY.
+
+La cantidad se expresa en unidades mínimas del ERC-20. Por ejemplo, `1 JOY` equivale a `1 ether` en Solidity (`10^18` unidades mínimas).
+
+### Errores y evento
+
+- `MinterNoAutorizado(address caller)`: se produce al intentar mintear desde una dirección distinta del minter.
+- `DireccionInvalida()`: impide asignar la dirección cero como minter.
+- `MinterActualizado(address anterior, address nuevo)`: se emite al cambiar el minter.
+
+## JoyfeWhitelist
+
+`JoyfeWhitelist` mantiene el estado de acceso de cada dirección mediante un enum:
+
+```solidity
+enum Estado {
+    SinRegistrar,
+    Permitida,
+    Baneada
+}
+```
+
+Una dirección permitida puede registrarse en el juego. Una dirección baneada no puede interactuar con las funciones protegidas y tampoco puede volver a permitirse directamente.
+
+### Estado y permisos
+
+- `game`: dirección de `JoyfeGame` autorizada para modificar la whitelist.
+- `_estados`: estado privado asociado a cada dirección.
+
+El owner puede permitir, banear y desbanear direcciones. El contrato autorizado en `game` puede permitir y banear, pero solo el owner puede desbanear.
+
+### Funciones
+
+- `setGame(address nuevoGame)`: asigna la dirección de `JoyfeGame`.
+- `permitir(address cuenta)`: cambia el estado a `Permitida`; no permite hacerlo con una cuenta baneada.
+- `banear(address cuenta)`: cambia el estado a `Baneada`.
+- `desbanear(address cuenta)`: devuelve una cuenta baneada a `SinRegistrar`; solo puede llamarla el owner.
+- `isAllowed(address cuenta)`: indica si la cuenta está permitida.
+- `isBanned(address cuenta)`: indica si la cuenta está baneada.
+- `estadoDe(address cuenta)`: devuelve el estado completo de la cuenta.
+
+### Errores y evento
+
+- `NoAutorizado(address caller)`
+- `DireccionBaneada(address cuenta)`
+- `NoEstaBaneada(address cuenta)`
+- `DireccionInvalida()`
+- `EstadoCambiado(address cuenta, Estado estado)`
+- `GameActualizado(address nuevoGame)`
+
 ## JoyfeGame
 
 ### Desglose de las diferentes partes:
@@ -15,11 +97,9 @@ function transferFrom(address from, address to, uint256 cantidad) external retur
 ```
 El resultado queda tal que así:
 ```solidity
-interface IJoyfeWhitelist {
-	function permitir(address cuenta) external;
-	function banear(address cuenta) external;
-	function isAllowed(address cuenta) external view returns (bool);
-	function isBanned(address cuenta) external view returns (bool);
+interface IJoyfeToken {
+    function mint(address to, uint256 cantidad) external;
+    function transferFrom(address from, address to, uint256 cantidad) external returns (bool);
 }
 ```
 
@@ -137,6 +217,7 @@ event ItemActivado(uint256 indexed id, bool activo);
 
 event ItemComprado(address indexed jugador, uint256 indexed id, uint256 precio);
 ```
+
 - Hacemos una comprobación de que el jugador existe y no está baneado:
 ```solidity
 modifier onlyRegisteredPlayer() {
@@ -148,8 +229,6 @@ modifier onlyRegisteredPlayer() {
 }
 ```
 
-
-
 - Construimos el contrato al desplegarlo:
 ```solidity
 constructor(address token_, address whitelist_, uint256 umbral_) Ownable(msg.sender) {
@@ -158,6 +237,8 @@ constructor(address token_, address whitelist_, uint256 umbral_) Ownable(msg.sen
     umbralRetirada = umbral_;
 }
 ```
+
+
 ```solidity
 contract JoyfeGame is Ownable, ReentrancyGuard {
 
@@ -237,7 +318,6 @@ contract JoyfeGame is Ownable, ReentrancyGuard {
         umbralRetirada = umbral_;
     }
 
-    /// así el contrato puede comprobar el umbral sin scripts ni oráculos.
     receive() external payable nonReentrant onlyRegisteredPlayer {
         _swap(msg.sender, msg.value);
     }
@@ -347,3 +427,54 @@ contract JoyfeGame is Ownable, ReentrancyGuard {
     }
 }
 ```
+
+## Relaciones entre contratos
+
+El flujo de autorización es el siguiente:
+
+1. Se despliega `JoyfeToken` y `JoyfeWhitelist`.
+2. Se despliega `JoyfeGame`, indicando sus direcciones y el umbral de retirada.
+3. El owner de `JoyfeToken` llama a `setMinter(address(game))`.
+4. El owner de `JoyfeWhitelist` llama a `setGame(address(game))`.
+5. Los jugadores reciben permiso mediante `permitirJugador`, se registran y pueden usar el juego.
+
+`JoyfeGame` no puede crear JOY hasta que se configure `setMinter`; tampoco puede permitir o banear desde el owner de `JoyfeWhitelist` hasta que se configure `setGame`.
+
+## Flujo de uso
+
+### Registro y compra de JOY
+
+1. El owner permite al jugador con `permitirJugador(cuenta)`.
+2. El jugador llama a `registrarse("nick")`.
+3. El jugador envía ETH a `comprarJoy()` o directamente a la función `receive()` del contrato.
+4. `JoyfeGame` mintea `ETH enviado * 1000` unidades equivalentes a JOY.
+
+Como la tasa usa unidades mínimas de 18 decimales, enviar `1 ether` produce `1000 ether` internamente, es decir, 1000 JOY.
+
+### Compra de ítems
+
+1. El owner crea un ítem con `crearItem(nombre, precio, stock)`.
+2. El jugador aprueba a `JoyfeGame` para gastar el precio de su saldo JOY.
+3. El jugador llama a `comprarItem(id)`.
+4. El contrato reduce el stock, añade el id al inventario y usa `transferFrom` para pagar al owner.
+
+La compra necesita stock disponible, un ítem activo y un allowance suficiente en el token JOY.
+
+### Recompensas y retirada
+
+- El owner puede recompensar a jugadores registrados con `recompensarJugador`.
+- Después de cada compra o envío de ETH, el contrato comprueba su saldo.
+- Si el saldo alcanza `umbralRetirada`, transfiere todo el ETH acumulado al owner.
+
+## Resumen de funciones principales
+
+| Contrato | Función | Acceso |
+|---|---|---|
+| `JoyfeToken` | `setMinter` | Owner |
+| `JoyfeToken` | `mint` | Minter autorizado |
+| `JoyfeWhitelist` | `permitir`, `banear` | Owner o game |
+| `JoyfeWhitelist` | `desbanear` | Owner |
+| `JoyfeGame` | `permitirJugador`, `banearJugador` | Owner |
+| `JoyfeGame` | `registrarse` | Jugador permitido |
+| `JoyfeGame` | `comprarJoy`, `comprarItem` | Jugador registrado |
+| `JoyfeGame` | `crearItem`, `setItemActivo`, `recompensarJugador` | Owner |
