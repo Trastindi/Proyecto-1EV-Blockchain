@@ -104,7 +104,7 @@ interface IJoyfeToken {
 ```
 
 2. IJoyfeWhitelist:
-Interfaz relacionada con el contrato **IJoyfeWhitelist** con cuatro funciones principales:
+Interfaz relacionada con el contrato **JoyfeWhitelist** con cuatro funciones principales:
 - Añadir cuentas a la lista de "permitidas" para que pueda interactuar con las funciones del juego.
 ```solidity
 function permitir(address cuenta) external;
@@ -173,7 +173,12 @@ uint256 public immutable umbralRetirada;
     mapping(address => Jugador) private _jugadores;
 ```
 
-- Creamos una lista para guardar los objetos:
+- Catálogo de la tienda (el id de cada ítem es su posición en el array):
+```solidity
+    Item[] private _items;
+```
+
+- Ids de los ítems que tiene cada jugador:
 ```solidity
     mapping(address => uint256[]) private _inventarios;
 ```
