@@ -32,6 +32,14 @@ contract JoyfeGame is Ownable, ReentrancyGuard {
         bool activo;
     }
 
+    struct Oferta {
+        address proponente;
+        address destinatario;
+        uint256 itemOfrecido;
+        uint256 itemPedido;
+        bool activa;
+    }
+
     uint256 public constant TASA_CAMBIO = 1000;
 
     IJoyfeToken public immutable token;
@@ -43,6 +51,8 @@ contract JoyfeGame is Ownable, ReentrancyGuard {
     mapping(address => Jugador) private _jugadores;
 
     Item[] private _items;
+
+    Oferta[] private _ofertas;
 
     mapping(address => uint256[]) private _inventarios;
 
@@ -66,6 +76,18 @@ contract JoyfeGame is Ownable, ReentrancyGuard {
 
     error RetiradaFallida();
 
+    error ItemNoPoseido(address jugador, uint256 id);
+
+    error OfertaInexistente(uint256 id);
+
+    error OfertaNoActiva(uint256 id);
+
+    error NoEsDestinatario(address caller);
+
+    error NoEsParteDeLaOferta(address caller);
+
+    error IntercambioConUnoMismo();
+
     event JugadorRecompensado(address indexed jugador, uint256 cantidad, string motivo);
 
     event JugadorRegistrado(address indexed jugador, string nick);
@@ -79,6 +101,18 @@ contract JoyfeGame is Ownable, ReentrancyGuard {
     event ItemActivado(uint256 indexed id, bool activo);
 
     event ItemComprado(address indexed jugador, uint256 indexed id, uint256 precio);
+
+    event IntercambioPropuesto(
+        uint256 indexed id,
+        address indexed proponente,
+        address indexed destinatario,
+        uint256 itemOfrecido,
+        uint256 itemPedido
+    );
+
+    event IntercambioAceptado(uint256 indexed id);
+
+    event IntercambioCancelado(uint256 indexed id);
 
     modifier onlyRegisteredPlayer() {
         if (whitelist.isBanned(msg.sender)) revert JugadorBaneado(msg.sender);
@@ -183,6 +217,84 @@ contract JoyfeGame is Ownable, ReentrancyGuard {
 
     function totalItems() external view returns (uint256) {
         return _items.length;
+    }
+
+    function proponerIntercambio(address destinatario, uint256 itemOfrecido, uint256 itemPedido)
+        external
+        onlyRegisteredPlayer
+        returns (uint256 id)
+    {
+        if (destinatario == msg.sender) revert IntercambioConUnoMismo();
+        if (whitelist.isBanned(destinatario)) revert JugadorBaneado(destinatario);
+        if (!_jugadores[destinatario].registrado) revert JugadorNoRegistrado(destinatario);
+        if (!_poseeItem(msg.sender, itemOfrecido)) revert ItemNoPoseido(msg.sender, itemOfrecido);
+        if (!_poseeItem(destinatario, itemPedido)) revert ItemNoPoseido(destinatario, itemPedido);
+
+        id = _ofertas.length;
+        _ofertas.push(Oferta(msg.sender, destinatario, itemOfrecido, itemPedido, true));
+        emit IntercambioPropuesto(id, msg.sender, destinatario, itemOfrecido, itemPedido);
+    }
+
+    function aceptarIntercambio(uint256 id) external onlyRegisteredPlayer {
+        if (id >= _ofertas.length) revert OfertaInexistente(id);
+        Oferta storage oferta = _ofertas[id];
+        if (!oferta.activa) revert OfertaNoActiva(id);
+        if (msg.sender != oferta.destinatario) revert NoEsDestinatario(msg.sender);
+        if (whitelist.isBanned(oferta.proponente)) revert JugadorBaneado(oferta.proponente);
+
+        // Se vuelve a comprobar la propiedad: los ítems pudieron cambiar de dueño.
+        if (!_poseeItem(oferta.proponente, oferta.itemOfrecido)) {
+            revert ItemNoPoseido(oferta.proponente, oferta.itemOfrecido);
+        }
+        if (!_poseeItem(msg.sender, oferta.itemPedido)) {
+            revert ItemNoPoseido(msg.sender, oferta.itemPedido);
+        }
+
+        oferta.activa = false;
+        _quitarItem(oferta.proponente, oferta.itemOfrecido);
+        _quitarItem(msg.sender, oferta.itemPedido);
+        _inventarios[oferta.proponente].push(oferta.itemPedido);
+        _inventarios[msg.sender].push(oferta.itemOfrecido);
+        emit IntercambioAceptado(id);
+    }
+
+    function cancelarIntercambio(uint256 id) external {
+        if (id >= _ofertas.length) revert OfertaInexistente(id);
+        Oferta storage oferta = _ofertas[id];
+        if (!oferta.activa) revert OfertaNoActiva(id);
+        if (msg.sender != oferta.proponente && msg.sender != oferta.destinatario) {
+            revert NoEsParteDeLaOferta(msg.sender);
+        }
+        oferta.activa = false;
+        emit IntercambioCancelado(id);
+    }
+
+    function obtenerOferta(uint256 id) external view returns (Oferta memory) {
+        if (id >= _ofertas.length) revert OfertaInexistente(id);
+        return _ofertas[id];
+    }
+
+    function totalOfertas() external view returns (uint256) {
+        return _ofertas.length;
+    }
+
+    function _poseeItem(address jugador, uint256 id) private view returns (bool) {
+        uint256[] storage inv = _inventarios[jugador];
+        for (uint256 i = 0; i < inv.length; i++) {
+            if (inv[i] == id) return true;
+        }
+        return false;
+    }
+
+    function _quitarItem(address jugador, uint256 id) private {
+        uint256[] storage inv = _inventarios[jugador];
+        for (uint256 i = 0; i < inv.length; i++) {
+            if (inv[i] == id) {
+                inv[i] = inv[inv.length - 1];
+                inv.pop();
+                return;
+            }
+        }
     }
 
     function _swap(address jugador, uint256 eth) private {
